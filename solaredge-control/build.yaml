@@ -1,0 +1,7 @@
+# Tell the Supervisor which base images to use per architecture, and to use
+# the REPO ROOT as the Docker build context (so the Dockerfile can COPY src/).
+---
+build_from:
+  amd64: ghcr.io/home-assistant/amd64-base:3.19
+  aarch64: ghcr.io/home-assistant/aarch64-base:3.19
+  armv7: ghcr.io/home-assistant/armv7-base:3.19

@@ -1,0 +1,38 @@
+{
+  "name": "solaredge-control",
+  "version": "0.1.0",
+  "description": "Unofficial SolarEdge monitoring-portal device control client + Home Assistant add-on.",
+  "type": "module",
+  "main": "src/solaredge.js",
+  "exports": {
+    ".": "./src/solaredge.js",
+    "./server": "./src/server.js"
+  },
+  "scripts": {
+    "start": "node --env-file=.env index.js",
+    "login-test": "node --env-file=.env examples/login-test.js",
+    "set-state": "node --env-file=.env examples/set-activation-state.js",
+    "serve": "node --env-file=.env src/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {},
+  "license": "MIT",
+  "author": "karuzo17",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/karuzo17/solaredge-api.git",
+    "directory": "solaredge-control"
+  },
+  "homepage": "https://github.com/karuzo17/solaredge-api",
+  "bugs": {
+    "url": "https://github.com/karuzo17/solaredge-api/issues"
+  },
+  "keywords": [
+    "solaredge",
+    "home-assistant",
+    "home-automation",
+    "activation-state"
+  ]
+}

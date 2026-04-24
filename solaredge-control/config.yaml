@@ -1,0 +1,35 @@
+# Home Assistant local add-on manifest.
+# See https://developers.home-assistant.io/docs/add-ons/configuration
+---
+name: "SolarEdge Device Control"
+version: "0.1.0"
+slug: "solaredge_control"
+description: "Unofficial SolarEdge monitoring-portal device control (activationState) via a small HTTP API."
+url: "https://github.com/karuzo17/solaredge-api"
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: services
+boot: auto
+init: false
+host_network: false
+# The UI will ask for these values when you configure the add-on.
+options:
+  solaredge_username: ""
+  solaredge_password: ""
+  solaredge_site_id: ""
+  solaredge_device_id: ""
+  api_token: ""
+  port: 8787
+schema:
+  solaredge_username: str
+  solaredge_password: password
+  solaredge_site_id: str
+  solaredge_device_id: str
+  api_token: password
+  port: port
+ports:
+  "8787/tcp": 8787
+ports_description:
+  "8787/tcp": "HTTP control API (exposed to HA core via add-on network; host port optional)"
