@@ -5,7 +5,7 @@ name: "SolarEdge Device Control"
 version: "0.1.0"
 slug: "solaredge_control"
 description: "Unofficial SolarEdge monitoring-portal device control (activationState) via a small HTTP API."
-url: "https://github.com/karuzo17/solaredge-api"
+url: "https://github.com/karuzo17/solaredge-api-home-assistant"
 arch:
   - amd64
   - aarch64

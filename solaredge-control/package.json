@@ -22,12 +22,12 @@
   "author": "karuzo17",
   "repository": {
     "type": "git",
-    "url": "https://github.com/karuzo17/solaredge-api.git",
+    "url": "https://github.com/karuzo17/solaredge-api-home-assistant.git",
     "directory": "solaredge-control"
   },
-  "homepage": "https://github.com/karuzo17/solaredge-api",
+  "homepage": "https://github.com/karuzo17/solaredge-api-home-assistant",
   "bugs": {
-    "url": "https://github.com/karuzo17/solaredge-api/issues"
+    "url": "https://github.com/karuzo17/solaredge-api-home-assistant/issues"
   },
   "keywords": [
     "solaredge",

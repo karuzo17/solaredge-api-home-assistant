@@ -21,7 +21,7 @@ device-level controls the SolarEdge web UI exposes but the public API does not.
    - Paste the repo URL:
 
      ```
-     https://github.com/karuzo17/solaredge-api
+     https://github.com/karuzo17/solaredge-api-home-assistant
      ```
 
    - Close the dialog. After a moment, a new **SolarEdge Add-ons** section
@@ -91,7 +91,118 @@ The full technical docs — API reference, local development, CLI, internals of
 the auth flow — live inside the add-on folder:
 [`solaredge-control/README.md`](./solaredge-control/README.md).
 
-## Example automation
+## Featured example: pause the hot-water boiler while the EV is charging on PV surplus (EVCC)
+
+The scenario:
+
+- A SolarEdge-controlled **hot water boiler** (the device this add-on turns
+  on/off) that normally consumes PV surplus.
+- An **[EVCC](https://evcc.io)** wallbox charging the car, also from PV
+  surplus.
+- When the car is plugged in **and** there's more than **1.4 kW** of PV
+  surplus, the EV should get the power — so we **disable the boiler**
+  (`MANUAL 0`).
+- As soon as the car is **unplugged** *or* the surplus **drops below
+  1.4 kW**, we hand control back to SolarEdge (`AUTO`) so the boiler can
+  use whatever surplus is still available (or its own schedule).
+
+### 1. A binary flag: "boiler should pause"
+
+The clean pattern is to compute the decision once in a **template binary
+sensor**, debounce it to prevent flapping, then have two trivial automations
+watch its state transitions.
+
+EVCC's HA integration exposes:
+
+- `binary_sensor.evcc_loadpoint_1_vehicle_connected` — `on` when the car is plugged in
+- `sensor.evcc_grid_power` — grid power in W; **negative when exporting** (= PV surplus)
+
+So "PV Überschuss > 1.4 kW" is `sensor.evcc_grid_power < -1400`. Put this in
+`configuration.yaml`:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: "Boiler should pause"
+        unique_id: boiler_should_pause
+        # True when: EV is plugged in AND we are exporting > 1.4 kW to the grid.
+        state: >-
+          {{
+            is_state('binary_sensor.evcc_loadpoint_1_vehicle_connected', 'on')
+            and (states('sensor.evcc_grid_power') | float(0) < -1400)
+          }}
+        delay_on: "00:02:00"      # condition must hold for 2 min before we act
+        delay_off: "00:05:00"     # condition must stop holding for 5 min before we act
+```
+
+Tweaks you'll likely want to make:
+
+- **Loadpoint entity id** — depending on EVCC version and config, yours may
+  be `binary_sensor.evcc_loadpoint1_vehicle_connected`,
+  `..._loadpoint_1_plugged`, or similar. Check **Developer Tools → States**
+  and filter by `evcc`.
+- **Surplus source** — if you already have a dedicated surplus/export
+  sensor (e.g. from the SolarEdge HA integration, an OpenWB sensor, a smart
+  meter, or your own template), replace the `sensor.evcc_grid_power` check
+  with `states('sensor.your_pv_surplus') | float(0) > 1400` and invert the
+  comparison.
+- **`delay_on` / `delay_off`** — these are the key anti-flap guards. PV
+  surplus fluctuates second-to-second (clouds, inverter MPPT), and you don't
+  want the boiler cycling every time the number wobbles across 1400 W.
+
+### 2. Two automations that flip the boiler
+
+```yaml
+# automations.yaml
+- alias: "Boiler: pause while EV charges from PV"
+  description: >
+    If the car is plugged in and we have > 1.4 kW of PV surplus, stop the
+    SolarEdge-controlled hot water boiler so the surplus goes to the car.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.boiler_should_pause
+      to: "on"
+  actions:
+    - action: rest_command.solaredge_off
+
+- alias: "Boiler: resume when EV unplugs or surplus drops"
+  description: >
+    Give boiler control back to SolarEdge as soon as either condition no
+    longer holds (car unplugged OR surplus < 1.4 kW for 5 minutes).
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.boiler_should_pause
+      to: "off"
+  actions:
+    - action: rest_command.solaredge_auto
+```
+
+### How it behaves in practice
+
+| Situation                                   | `boiler_should_pause` | Boiler state sent |
+| ------------------------------------------- | --------------------- | ----------------- |
+| No car plugged in, sun out                  | off                   | `AUTO` (boiler runs on surplus) |
+| Car plugged in, surplus 2 kW for 2 min      | on                    | `MANUAL 0` (off; EV takes power) |
+| Car still plugged, cloud drops surplus to 0.8 kW for 5 min | off      | `AUTO`            |
+| Car unplugs                                 | off                   | `AUTO`            |
+
+Because the two automations only fire on **state changes** of the binary
+sensor, and the binary sensor debounces with `delay_on` / `delay_off`, the
+SolarEdge API gets called at most a couple of times per day — well within
+the "don't hammer the portal" etiquette in [`NOTICE.md`](./NOTICE.md).
+
+### Variations
+
+- **Different threshold:** change the `1400` in the binary sensor template.
+- **Time-of-day guard:** add `and (now().hour in range(8, 20))` to the
+  template state so it only pauses the boiler during daylight.
+- **Explicit duration instead of AUTO:** call `rest_command.solaredge_on`
+  with `duration: 1800` in the "resume" action if you want the boiler to
+  run for a fixed 30 min before returning to schedule.
+
+## More trigger ideas
 
 ```yaml
 automation:
@@ -102,7 +213,7 @@ automation:
     actions:
       - action: rest_command.solaredge_off
 
-  - alias: "SolarEdge: boost for 2 hours"
+  - alias: "SolarEdge: boost button"
     triggers:
       - trigger: state
         entity_id: input_button.solaredge_boost
@@ -147,7 +258,7 @@ zero-dependency CLI and server modes.
 ## Contributing
 
 Issues and PRs welcome at
-<https://github.com/karuzo17/solaredge-api>. If you run into a login failure
+<https://github.com/karuzo17/solaredge-api-home-assistant>. If you run into a login failure
 after a SolarEdge portal change, open an issue with the add-on log output
 (redact cookies and credentials first).
 
