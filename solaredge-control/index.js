@@ -1,5 +1,5 @@
-// Default entrypoint: log in and GET the current activation state of the
-// configured device. This confirms end-to-end that:
+// Default entrypoint: log in and print a normalized status snapshot of the
+// configured device. Confirms end-to-end that:
 //   - login works
 //   - cookies + X-CSRF-TOKEN are being sent correctly
 //   - the siteId / deviceId in .env are valid and you have access to them
@@ -28,16 +28,19 @@ for (const [k, v] of Object.entries({
 }
 
 const client = new SolarEdgeClient();
-
 await client.login(SOLAREDGE_USERNAME, SOLAREDGE_PASSWORD);
 console.log("Login OK.\n");
 
-const state = await client.getDeviceActivationState(
-  SOLAREDGE_SITE_ID,
-  SOLAREDGE_DEVICE_ID
-);
-console.log(
-  `Current activation state for site=${SOLAREDGE_SITE_ID} device=${SOLAREDGE_DEVICE_ID} ` +
-    `(HTTP ${state.status}):`
-);
-console.log(JSON.stringify(state.data, null, 2));
+const { data } = await client.getDeviceStatus(SOLAREDGE_SITE_ID, SOLAREDGE_DEVICE_ID);
+
+console.log(`Device:        ${data.name}  (${data.manufacturer} ${data.model})`);
+console.log(`Online:        ${data.online}`);
+console.log(`Mode:          ${data.mode}`);
+console.log(`Level:         ${data.level}%`);
+console.log(`Rated power:   ${data.ratedPowerW} W`);
+console.log(`Estimated now: ${data.estimatedPowerW} W   (= ratedPower * level/100)`);
+if (data.measuredPowerW != null) {
+  console.log(`Measured now:  ${data.measuredPowerW} W`);
+}
+console.log(`Trigger:       ${data.activeTrigger}   (scheduleType=${data.scheduleType})`);
+console.log(`Last update:   ${data.lastUpdated}`);

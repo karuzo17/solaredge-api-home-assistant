@@ -223,19 +223,20 @@ export class SolarEdgeClient {
   }
 
   /**
-   * GET the current activation state of a device. Uses the same URL as the
-   * PUT — REST convention — which is confirmed to exist on the portal API.
+   * GET the raw site-devices list. Returns the full upstream envelope:
+   *   { devices: [...], devicesByType, gridProgram, ... }
    *
-   *   GET /services/m/api/homeautomation/v1.0/{siteId}/devices/{deviceId}/activationState
+   *   GET /services/m/api/homeautomation/v1.0/sites/{siteId}/devices
+   *
+   * (Note the plural `sites/` — `.../v1.0/{siteId}/devices` returns 404.)
    */
-  async getDeviceActivationState(siteId, deviceId) {
+  async listSiteDevices(siteId) {
     this.#assertLoggedIn();
     if (!siteId) throw new Error("siteId is required");
-    if (!deviceId) throw new Error("deviceId is required");
 
-    const path = `/services/m/api/homeautomation/v1.0/${encodeURIComponent(
+    const path = `/services/m/api/homeautomation/v1.0/sites/${encodeURIComponent(
       siteId
-    )}/devices/${encodeURIComponent(deviceId)}/activationState`;
+    )}/devices`;
 
     const res = await this.#request(path, {
       method: "GET",
@@ -244,11 +245,83 @@ export class SolarEdgeClient {
     const text = await safeText(res);
     if (res.status >= 400) {
       throw new SolarEdgeApiError(
-        `getDeviceActivationState failed (status ${res.status}).`,
+        `listSiteDevices failed (status ${res.status}).`,
         { status: res.status, body: text }
       );
     }
     return parseMaybeJson(text, res.status);
+  }
+
+  /**
+   * Get a normalized view of one device's current status. Returns a plain
+   * object shaped for automation use:
+   *
+   *   {
+   *     deviceId, siteId,
+   *     name, model, manufacturer,
+   *     online: boolean,                   // communicationStatus === "ACTIVE"
+   *     mode: "AUTO" | "MANUAL" | "SCHEDULE",
+   *     level: 0..100,                     // current output level %
+   *     ratedPowerW: number | null,        // device's rated max wattage
+   *     estimatedPowerW: number,           // ratedPowerW * level / 100
+   *     activeTrigger: string | null,      // e.g. "SCHEDULED", "MANUAL", "EXCESS_PV"
+   *     scheduleType: string | null,
+   *     measuredPowerW: number | null,     // populated iff the device has a power meter
+   *     lastUpdated: ISO string | null,
+   *     raw: <the full upstream device object>,
+   *   }
+   *
+   * Throws SolarEdgeApiError if the device isn't found on the site.
+   *
+   * NOTE on "measured" vs "estimated" power: most SolarEdge home-automation
+   * devices (like the SMRT-HOT-WTR relay) do NOT include a power meter. The
+   * upstream `activePowerMeter` field is null for those, and the SolarEdge
+   * app itself displays `ratedPower × level/100` as "current power". That's
+   * what `estimatedPowerW` here gives you.
+   */
+  async getDeviceStatus(siteId, deviceId) {
+    const envelope = await this.listSiteDevices(siteId);
+    const devices = envelope?.data?.devices ?? envelope?.devices ?? [];
+    const dev =
+      devices.find((d) => String(d.reporterId) === String(deviceId)) ||
+      devices.find((d) => String(d.serialNumber) === String(deviceId));
+
+    if (!dev) {
+      throw new SolarEdgeApiError(
+        `Device ${deviceId} not found on site ${siteId}. ` +
+          `Seen device ids: ${devices.map((d) => d.reporterId).join(", ") || "(none)"}.`,
+        { status: 404 }
+      );
+    }
+
+    const level = Number(dev.status?.level ?? 0);
+    const ratedPowerW = dev.config?.ratedPower ?? null;
+    const measuredPowerW = dev.status?.activePowerMeter ?? null;
+    const estimatedPowerW =
+      typeof ratedPowerW === "number" ? Math.round((ratedPowerW * level) / 100) : null;
+
+    return {
+      status: 200,
+      data: {
+        deviceId: String(dev.reporterId ?? deviceId),
+        siteId: String(siteId),
+        name: dev.name ?? null,
+        model: dev.model ?? null,
+        manufacturer: dev.manufacturer ?? null,
+        online: dev.communicationStatus === "ACTIVE",
+        mode: dev.activationMode ?? null,
+        level,
+        ratedPowerW,
+        estimatedPowerW,
+        measuredPowerW,
+        activeTrigger: dev.status?.activeTrigger ?? null,
+        scheduleType: dev.status?.scheduleType ?? null,
+        lastUpdated: dev.lastUpdated
+          ? new Date(dev.lastUpdated).toISOString()
+          : null,
+        raw: dev,
+      },
+    };
   }
 
   #assertLoggedIn() {

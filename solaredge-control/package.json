@@ -1,6 +1,6 @@
 {
   "name": "solaredge-control",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial SolarEdge monitoring-portal device control client + Home Assistant add-on.",
   "type": "module",
   "main": "src/solaredge.js",
@@ -12,7 +12,9 @@
     "start": "node --env-file=.env index.js",
     "login-test": "node --env-file=.env examples/login-test.js",
     "set-state": "node --env-file=.env examples/set-activation-state.js",
-    "serve": "node --env-file=.env src/server.js"
+    "serve": "node --env-file=.env src/server.js",
+    "probe": "node --env-file=.env examples/probe-endpoints.js",
+    "inspect-devices": "node --env-file=.env examples/inspect-devices.js"
   },
   "engines": {
     "node": ">=20"

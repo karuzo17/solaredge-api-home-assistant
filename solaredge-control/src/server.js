@@ -1,9 +1,13 @@
 // Tiny HTTP wrapper around SolarEdgeClient so it can be called from Home
-// Assistant via rest_command. Zero dependencies — uses Node's built-in http.
+// Assistant via rest_command / rest sensor. Zero dependencies — uses Node's
+// built-in http.
 //
-// Endpoints (all accept POST with optional JSON body unless noted):
+// Endpoints (writes are POST; reads are GET; GETs may be called frequently
+// and are safe):
 //
 //   GET  /health                       -> 200 {status:"ok"}
+//   GET  /status                       -> current device mode/level/power/online
+//   GET  /devices                      -> raw site-devices envelope (advanced)
 //   POST /auto                         -> mode: AUTO
 //   POST /schedule                     -> mode: SCHEDULE
 //   POST /off                          -> mode: MANUAL, level: 0,   duration: null
@@ -181,6 +185,28 @@ const routes = [
     method: "GET",
     path: "/health",
     handler: async () => ({ status: "ok", loggedIn: !!client?.loggedIn }),
+  },
+  {
+    method: "GET",
+    path: "/status",
+    handler: async (req) => {
+      checkAuth(req);
+      const result = await withAutoRelogin((c) =>
+        c.getDeviceStatus(SOLAREDGE_SITE_ID, SOLAREDGE_DEVICE_ID)
+      );
+      return { fetchedAt: new Date().toISOString(), ...result };
+    },
+  },
+  {
+    method: "GET",
+    path: "/devices",
+    handler: async (req) => {
+      checkAuth(req);
+      const result = await withAutoRelogin((c) =>
+        c.listSiteDevices(SOLAREDGE_SITE_ID)
+      );
+      return { fetchedAt: new Date().toISOString(), ...result };
+    },
   },
   {
     method: "POST",
