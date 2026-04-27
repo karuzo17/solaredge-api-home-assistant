@@ -12,7 +12,7 @@ device-level controls the SolarEdge web UI exposes but the public API does not.
 
 | Add-on | Status | What it does |
 | --- | --- | --- |
-| **[SolarEdge Device Control](./solaredge-control)** | 0.1.0 | Exposes a tiny authenticated HTTP API (`/off`, `/on`, `/auto`, `/schedule`, `/activation-state`) that drives the `activationState` endpoint, so you can wire SolarEdge devices into HA automations via `rest_command`. |
+| **[SolarEdge Device Control](./solaredge-control)** | 0.2.0 | Exposes a tiny authenticated HTTP API (`/off`, `/on`, `/auto`, `/schedule`, `/status`, `/activation-state`) that drives the `activationState` endpoint and provides device state snapshots, so you can wire SolarEdge devices into HA automations via `rest_command` and `rest` sensors. |
 
 ## Install into Home Assistant (3 minutes)
 
@@ -51,13 +51,13 @@ device-level controls the SolarEdge web UI exposes but the public API does not.
    ```yaml
    rest_command:
      solaredge_off:
-       url: "http://local-solaredge-control:8787/off"
+       url: "http://HOME_ASSISTANT_IP:8787/off"
        method: POST
        headers:
          Authorization: !secret solaredge_api_token_bearer
 
      solaredge_on:
-       url: "http://local-solaredge-control:8787/on"
+       url: "http://HOME_ASSISTANT_IP:8787/on"
        method: POST
        content_type: "application/json"
        headers:
@@ -66,13 +66,13 @@ device-level controls the SolarEdge web UI exposes but the public API does not.
          {{ {"level": level | default(100), "duration": duration | default(None)} | to_json }}
 
      solaredge_auto:
-       url: "http://local-solaredge-control:8787/auto"
+       url: "http://HOME_ASSISTANT_IP:8787/auto"
        method: POST
        headers:
          Authorization: !secret solaredge_api_token_bearer
 
      solaredge_schedule:
-       url: "http://local-solaredge-control:8787/schedule"
+       url: "http://HOME_ASSISTANT_IP:8787/schedule"
        method: POST
        headers:
          Authorization: !secret solaredge_api_token_bearer
@@ -91,138 +91,116 @@ The full technical docs — API reference, local development, CLI, internals of
 the auth flow — live inside the add-on folder:
 [`solaredge-control/README.md`](./solaredge-control/README.md).
 
-## Featured example: pause the hot-water boiler while the EV is charging on PV surplus (EVCC)
+## Project purpose
 
-The scenario:
+This project exists for two practical goals:
 
-- A SolarEdge-controlled **hot water boiler** (the device this add-on turns
-  on/off) that normally consumes PV surplus.
-- An **[EVCC](https://evcc.io)** wallbox charging the car, also from PV
-  surplus.
-- When the car is plugged in **and** there's more than **1.4 kW** of PV
-  surplus, the EV should get the power — so we **disable the boiler**
-  (`MANUAL 0`).
-- As soon as the car is **unplugged** *or* the surplus **drops below
-  1.4 kW**, we hand control back to SolarEdge (`AUTO`) so the boiler can
-  use whatever surplus is still available (or its own schedule).
+1. Control SolarEdge `DeviceControl` from Home Assistant, without hardware modifications.
+2. Integrate PV surplus logic with EVCC and DeviceControl so the EV is prioritized when plugged in.
 
-### 1. A binary flag: "boiler should pause"
+## Home Assistant docs (split by topic)
 
-The clean pattern is to compute the decision once in a **template binary
-sensor**, debounce it to prevent flapping, then have two trivial automations
-watch its state transitions.
+To keep this README short, all HA configuration now lives in dedicated docs:
 
-EVCC's HA integration exposes:
+- [`docs/home-assistant/README.md`](./docs/home-assistant/README.md)
+- [`docs/home-assistant/sensors-and-commands.md`](./docs/home-assistant/sensors-and-commands.md)
+- [`docs/home-assistant/templates.md`](./docs/home-assistant/templates.md)
+- [`docs/home-assistant/automations.md`](./docs/home-assistant/automations.md)
 
-- `binary_sensor.evcc_loadpoint_1_vehicle_connected` — `on` when the car is plugged in
-- `sensor.evcc_grid_power` — grid power in W; **negative when exporting** (= PV surplus)
+Use `HOME_ASSISTANT_IP` as a placeholder in those snippets and replace it with
+your local host (for example `192.168.178.40`).
 
-So "PV Überschuss > 1.4 kW" is `sensor.evcc_grid_power < -1400`. Put this in
-`configuration.yaml`:
+## Read the boiler's current state into HA sensors
 
-```yaml
-template:
-  - binary_sensor:
-      - name: "Boiler should pause"
-        unique_id: boiler_should_pause
-        # True when: EV is plugged in AND we are exporting > 1.4 kW to the grid.
-        state: >-
-          {{
-            is_state('binary_sensor.evcc_loadpoint_1_vehicle_connected', 'on')
-            and (states('sensor.evcc_grid_power') | float(0) < -1400)
-          }}
-        delay_on: "00:02:00"      # condition must hold for 2 min before we act
-        delay_off: "00:05:00"     # condition must stop holding for 5 min before we act
+The add-on also exposes a `GET /status` endpoint that returns a normalized
+snapshot of the device:
+
+```json
+{
+  "deviceId": "921354541019314",
+  "online": true,
+  "mode": "AUTO",
+  "level": 0,
+  "ratedPowerW": 3000,
+  "estimatedPowerW": 0,
+  "measuredPowerW": null,
+  "activeTrigger": "SCHEDULED",
+  "scheduleType": "EXCESS_PV",
+  "lastUpdated": "2026-04-24T18:40:47.226Z"
+}
 ```
 
-Tweaks you'll likely want to make:
+A word on power: **SolarEdge level-control relays (like the SMRT-HOT-WTR) do
+not have a built-in power meter.** The portal's own app shows
+`ratedPower × level / 100` as "current power" for these devices. That's what
+`estimatedPowerW` gives you. If you ever own a SolarEdge device that does
+have a meter, `measuredPowerW` will be populated from upstream's
+`activePowerMeter` field instead.
 
-- **Loadpoint entity id** — depending on EVCC version and config, yours may
-  be `binary_sensor.evcc_loadpoint1_vehicle_connected`,
-  `..._loadpoint_1_plugged`, or similar. Check **Developer Tools → States**
-  and filter by `evcc`.
-- **Surplus source** — if you already have a dedicated surplus/export
-  sensor (e.g. from the SolarEdge HA integration, an OpenWB sensor, a smart
-  meter, or your own template), replace the `sensor.evcc_grid_power` check
-  with `states('sensor.your_pv_surplus') | float(0) > 1400` and invert the
-  comparison.
-- **`delay_on` / `delay_off`** — these are the key anti-flap guards. PV
-  surplus fluctuates second-to-second (clouds, inverter MPPT), and you don't
-  want the boiler cycling every time the number wobbles across 1400 W.
-
-### 2. Two automations that flip the boiler
+Wire it into HA via the [`rest` platform](https://www.home-assistant.io/integrations/rest/)
+— one HTTP call, several sensors from the same JSON:
 
 ```yaml
-# automations.yaml
-- alias: "Boiler: pause while EV charges from PV"
-  description: >
-    If the car is plugged in and we have > 1.4 kW of PV surplus, stop the
-    SolarEdge-controlled hot water boiler so the surplus goes to the car.
-  mode: single
-  triggers:
-    - trigger: state
-      entity_id: binary_sensor.boiler_should_pause
-      to: "on"
-  actions:
-    - action: rest_command.solaredge_off
+# configuration.yaml
+rest:
+  - resource: "http://HOME_ASSISTANT_IP:8787/status"
+    scan_interval: 60          # seconds between polls
+    method: GET
+    headers:
+      Authorization: !secret solaredge_api_token_bearer
+    sensor:
+      - name: "Boiler power"
+        unique_id: boiler_power_w
+        value_template: "{{ value_json.data.estimatedPowerW }}"
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
 
-- alias: "Boiler: resume when EV unplugs or surplus drops"
-  description: >
-    Give boiler control back to SolarEdge as soon as either condition no
-    longer holds (car unplugged OR surplus < 1.4 kW for 5 minutes).
-  mode: single
-  triggers:
-    - trigger: state
-      entity_id: binary_sensor.boiler_should_pause
-      to: "off"
-  actions:
-    - action: rest_command.solaredge_auto
+      - name: "Boiler level"
+        unique_id: boiler_level_pct
+        value_template: "{{ value_json.data.level }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+
+      - name: "Boiler mode"
+        unique_id: boiler_mode
+        value_template: "{{ value_json.data.mode }}"
+
+      - name: "Boiler trigger"
+        unique_id: boiler_active_trigger
+        value_template: "{{ value_json.data.activeTrigger }}"
+
+    binary_sensor:
+      - name: "Boiler online"
+        unique_id: boiler_online
+        value_template: "{{ value_json.data.online }}"
+        device_class: connectivity
 ```
 
-### How it behaves in practice
+After **Developer Tools → YAML → Reload REST entities** you'll get:
 
-| Situation                                   | `boiler_should_pause` | Boiler state sent |
-| ------------------------------------------- | --------------------- | ----------------- |
-| No car plugged in, sun out                  | off                   | `AUTO` (boiler runs on surplus) |
-| Car plugged in, surplus 2 kW for 2 min      | on                    | `MANUAL 0` (off; EV takes power) |
-| Car still plugged, cloud drops surplus to 0.8 kW for 5 min | off      | `AUTO`            |
-| Car unplugs                                 | off                   | `AUTO`            |
+- `sensor.boiler_power` — current estimated wattage (graphable in Energy / History)
+- `sensor.boiler_level` — 0-100 %
+- `sensor.boiler_mode` — `AUTO` / `MANUAL` / `SCHEDULE`
+- `sensor.boiler_trigger` — `SCHEDULED` / `MANUAL` / `EXCESS_PV`
+- `binary_sensor.boiler_online` — communication state
 
-Because the two automations only fire on **state changes** of the binary
-sensor, and the binary sensor debounces with `delay_on` / `delay_off`, the
-SolarEdge API gets called at most a couple of times per day — well within
-the "don't hammer the portal" etiquette in [`NOTICE.md`](./NOTICE.md).
+### Tune the poll interval
 
-### Variations
+`scan_interval: 60` is a safe default. The SolarEdge portal itself refreshes
+at roughly 3-second granularity (see `updateRefreshRate` in the envelope),
+but polling every 3 s would be impolite and gains you nothing in practice
+for a relay. Reasonable values:
 
-- **Different threshold:** change the `1400` in the binary sensor template.
-- **Time-of-day guard:** add `and (now().hour in range(8, 20))` to the
-  template state so it only pauses the boiler during daylight.
-- **Explicit duration instead of AUTO:** call `rest_command.solaredge_on`
-  with `duration: 1800` in the "resume" action if you want the boiler to
-  run for a fixed 30 min before returning to schedule.
+| scan_interval | When to use |
+| --- | --- |
+| `300` (5 min) | Default-safe; graphs are smooth enough |
+| `60`  (1 min) | Dashboard shows "fresh" numbers; good for most automations |
+| `15`          | You're debugging; tighten briefly then dial back |
 
-## More trigger ideas
-
-```yaml
-automation:
-  - alias: "SolarEdge: off at 22:00"
-    triggers:
-      - trigger: time
-        at: "22:00:00"
-    actions:
-      - action: rest_command.solaredge_off
-
-  - alias: "SolarEdge: boost button"
-    triggers:
-      - trigger: state
-        entity_id: input_button.solaredge_boost
-    actions:
-      - action: rest_command.solaredge_on
-        data:
-          level: 100
-          duration: 7200
-```
+The add-on reuses one session across all polls, so polling more frequently
+costs SolarEdge very little — just don't hammer the login endpoint by
+restarting the add-on repeatedly.
 
 ## How it works (short version)
 
