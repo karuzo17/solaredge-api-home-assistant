@@ -1,7 +1,7 @@
 // Default entrypoint: log in and print a normalized status snapshot of the
 // configured device. Confirms end-to-end that:
 //   - login works
-//   - cookies + X-CSRF-TOKEN are being sent correctly
+//   - OAuth access tokens are being sent correctly
 //   - the siteId / deviceId in .env are valid and you have access to them
 //
 //   npm start

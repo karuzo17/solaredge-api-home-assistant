@@ -22,23 +22,22 @@ does not support home-automation device control).
 
 ## How the auth flow works
 
-1. `POST /solaredge-apigw/api/login` with `Content-Type: application/x-www-form-urlencoded`
-   and body `j_username=...&j_password=...`.
-2. SolarEdge replies with a 302 → dashboard. We have to **follow the redirect
-   manually** and harvest `Set-Cookie` on every hop, because `CSRF-TOKEN` is
-   set on the redirect target, not on the 302 itself. (Node's built-in
-   `redirect: "follow"` would hide intermediate responses and lose the cookie.)
-3. After the hop chain finishes we have:
-   - `CSRF-TOKEN` — value must be echoed back as an `X-CSRF-TOKEN` header on every later request.
-   - `SolarEdge_SSO-1.4` / `SPRING_SECURITY_REMEMBER_ME_COOKIE` — the actual session token.
-   - `JSESSIONID` — Java app-server session.
-4. Every subsequent request must:
-   - send all those cookies back via `Cookie: ...`
-   - include `X-CSRF-TOKEN: <value of CSRF-TOKEN cookie>`
-   - use `Content-Type: application/json` for the JSON PUT endpoints
+The client requests the SolarEdge sign-in form at `login.solaredge.com`, checks
+the form destination, and submits the configured credentials with the form's
+CSRF field. It checks the callback URL and OAuth state before exchanging the
+authorization code with PKCE. The monitoring API receives a bearer access token.
 
-If the portal account has CAPTCHA or 2FA enabled, this flow will fail — there
-is no way around it short of doing an interactive browser login.
+The client refreshes access tokens one minute before expiry on demand.
+Concurrent requests share one refresh. An expired refresh grant triggers a new
+sign-in. An API request rejected with 401 or 403 is retried once after renewal.
+Other errors and redirects never cause an automatic replay of a device command.
+Tokens stay in memory and disappear when the add-on stops.
+
+An interactive MFA, CAPTCHA or account prompt stops automatic login. Review
+the sign-in requirements in the SolarEdge portal if this occurs.
+
+Run `npm test` for offline tests. Run `npm start` with a configured `.env`
+to check the live device status without changing the device mode.
 
 ## Requirements (for local dev)
 
@@ -74,7 +73,7 @@ No `npm install` is required — there are zero runtime dependencies.
 npm run login-test
 ```
 
-You should see a list of cookies including `CSRF-TOKEN` and `SolarEdge_SSO-1.4`.
+The check reports the sign-in status and whether refresh is available.
 If you don't, check credentials and whether CAPTCHA is being shown on the web UI.
 
 ### 2. Get the current device activation state
@@ -188,7 +187,8 @@ solaredge-control/
 ├── package.json                                  # local dev scripts (zero deps)
 ├── index.js                                      # `npm start` — login + GET current state
 ├── src/
-│   ├── solaredge.js                              # SolarEdgeClient (cookie jar + CSRF)
+│   ├── solaredge.js                              # SolarEdgeClient (device requests and token renewal)
+│   ├── auth.js                                   # SolarEdge sign-in and PKCE
 │   └── server.js                                 # HTTP wrapper (`npm run serve`)
 ├── examples/
 │   ├── login-test.js                             # `npm run login-test`

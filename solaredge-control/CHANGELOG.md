@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Replace the retired portal login (HTTP 410) with OAuth authorization code and PKCE.
+- Refresh access tokens automatically and share renewals across concurrent requests.
+- Keep existing Home Assistant options, local API authentication and device commands.
+- Reject unexpected redirects and HTML sign-in responses. The probe example now
+  checks only the configured device via the existing device status API.
+
 ## 0.2.0
 
 - **New:** `GET /status` endpoint returns a normalized snapshot of the

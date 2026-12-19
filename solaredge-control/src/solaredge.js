@@ -1,65 +1,8 @@
-// SolarEdge monitoring portal client (UNOFFICIAL / reverse-engineered).
-//
-// The public SolarEdge API (monitoringapi.solaredge.com) uses API keys but
-// does NOT expose the homeautomation / device-level control endpoints. Those
-// live under the private portal API at monitoring.solaredge.com and require
-// the same session-based login the web UI uses:
-//
-//   1. POST  /solaredge-apigw/api/login              (j_username, j_password)
-//      -> Set-Cookie: CSRF-TOKEN, SPRING_SECURITY_REMEMBER_ME_COOKIE,
-//                     SolarEdge_SSO-1.4, JSESSIONID, ...
-//   2. For every subsequent request:
-//        - send all cookies back  (Cookie: ...)
-//        - send X-CSRF-TOKEN header equal to the CSRF-TOKEN cookie value
-//
-// This module implements exactly that, with a tiny in-memory cookie jar so
-// we can stay on Node's native fetch without any extra dependencies.
+// Device control uses the monitoring portal's OAuth access token.
+import { signIn, exchange, SolarEdgeAuthError } from "./auth.js";
+export { SolarEdgeAuthError };
 
 const DEFAULT_BASE_URL = "https://monitoring.solaredge.com";
-
-// A minimal cookie jar: just { name -> value }. We don't bother tracking
-// domain / path / expiry because every request targets the same host.
-class CookieJar {
-  constructor() {
-    this.cookies = new Map();
-  }
-
-  ingestSetCookieHeaders(setCookieHeaders) {
-    for (const raw of setCookieHeaders) {
-      const [pair] = raw.split(";");
-      if (!pair) continue;
-      const eq = pair.indexOf("=");
-      if (eq === -1) continue;
-      const name = pair.slice(0, eq).trim();
-      const value = pair.slice(eq + 1).trim();
-      if (!name) continue;
-      this.cookies.set(name, value);
-    }
-  }
-
-  get(name) {
-    return this.cookies.get(name);
-  }
-
-  toHeader() {
-    return [...this.cookies.entries()]
-      .map(([k, v]) => `${k}=${v}`)
-      .join("; ");
-  }
-
-  size() {
-    return this.cookies.size;
-  }
-}
-
-export class SolarEdgeAuthError extends Error {
-  constructor(message, { status, body } = {}) {
-    super(message);
-    this.name = "SolarEdgeAuthError";
-    this.status = status;
-    this.body = body;
-  }
-}
 
 export class SolarEdgeApiError extends Error {
   constructor(message, { status, body } = {}) {
@@ -71,116 +14,74 @@ export class SolarEdgeApiError extends Error {
 }
 
 export class SolarEdgeClient {
+  #tokens;
+  #pending;
+  #signIn;
+
   constructor({ baseUrl = DEFAULT_BASE_URL, fetchImpl = globalThis.fetch } = {}) {
-    if (!fetchImpl) {
-      throw new Error("No fetch implementation available (need Node 18+).");
-    }
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.fetch = fetchImpl;
-    this.jar = new CookieJar();
-    this.loggedIn = false;
   }
 
-  // Core request helper that keeps the cookie jar fed and automatically
-  // attaches Cookie + X-CSRF-TOKEN headers. Redirects are followed manually
-  // so we can harvest Set-Cookie on every hop (fetch's built-in
-  // redirect: "follow" hides intermediate responses).
-  async #request(
-    path,
-    { method = "GET", headers = {}, body, attachCsrf = true, followRedirects = true, maxRedirects = 5 } = {}
-  ) {
-    let url = path.startsWith("http") ? path : `${this.baseUrl}${path}`;
-    let currentMethod = method;
-    let currentBody = body;
-    let currentHeaders = { ...headers };
-
-    for (let hop = 0; hop <= maxRedirects; hop++) {
-      const finalHeaders = { ...currentHeaders };
-      if (this.jar.size() > 0) {
-        finalHeaders["Cookie"] = this.jar.toHeader();
-      }
-      if (attachCsrf) {
-        const csrf = this.jar.get("CSRF-TOKEN");
-        if (csrf) finalHeaders["X-CSRF-TOKEN"] = csrf;
-      }
-
-      const res = await this.fetch(url, {
-        method: currentMethod,
-        headers: finalHeaders,
-        body: currentBody,
-        redirect: "manual",
-      });
-
-      // Harvest Set-Cookie from every hop, including redirects and errors.
-      const setCookies =
-        typeof res.headers.getSetCookie === "function"
-          ? res.headers.getSetCookie()
-          : [];
-      if (setCookies.length) this.jar.ingestSetCookieHeaders(setCookies);
-
-      if (!followRedirects) return res;
-
-      const isRedirect = res.status >= 300 && res.status < 400 && res.headers.has("location");
-      if (!isRedirect) return res;
-
-      const location = res.headers.get("location");
-      url = new URL(location, url).toString();
-
-      // Per RFC 7231: 301/302/303 on a POST should become a GET without a body.
-      // 307/308 must preserve method + body.
-      if (res.status === 301 || res.status === 302 || res.status === 303) {
-        currentMethod = "GET";
-        currentBody = undefined;
-        // Drop body-specific request headers on method change.
-        delete currentHeaders["Content-Type"];
-        delete currentHeaders["Content-Length"];
-      }
-    }
-
-    throw new Error(`Too many redirects while requesting ${path}`);
+  get loggedIn() {
+    return !!this.#tokens && Date.now() < this.#tokens.expiresAt;
   }
 
   async login(username, password) {
-    if (!username || !password) {
-      throw new SolarEdgeAuthError("Username and password are required.");
+    this.#signIn = () => signIn(this.fetch, username, password);
+    this.#tokens = undefined;
+    await this.#authorize();
+    return { status: 200, refreshable: !!this.#tokens.refresh };
+  }
+
+  async #renew() {
+    if (this.#tokens?.refresh) {
+      try {
+        return await exchange(this.fetch, {
+          grant_type: "refresh_token",
+          refresh_token: this.#tokens.refresh,
+        });
+      } catch (error) {
+        if (!error.invalidGrant) throw error;
+      }
     }
+    return this.#signIn();
+  }
 
-    const body = new URLSearchParams({
-      j_username: username,
-      j_password: password,
-    }).toString();
+  // One renewal for concurrent polls and commands, including late 401s
+  // from requests sent before another caller refreshed the token.
+  async #authorize(rejected) {
+    if (!this.#signIn) throw new SolarEdgeAuthError("Call login() first.");
+    if (this.#tokens && this.#tokens !== rejected &&
+        this.#tokens.expiresAt > Date.now() + 60000) return this.#tokens;
+    if (!this.#pending) {
+      this.#pending = this.#renew()
+        .then(tokens => (this.#tokens = tokens))
+        .finally(() => { this.#pending = undefined; });
+    }
+    return this.#pending;
+  }
 
-    const res = await this.#request("/solaredge-apigw/api/login", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Accept": "*/*",
-      },
-      body,
-      // No CSRF cookie exists yet on the very first call.
-      attachCsrf: false,
+  async #request(path, options) {
+    const send = tokens => this.fetch(this.baseUrl + path, {
+      ...options,
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+      headers: { ...options.headers, Authorization: "Bearer " + tokens.access },
     });
-
-    // A successful portal login returns either 200 or a 302 redirect and sets
-    // the CSRF-TOKEN and SolarEdge_SSO-1.4 cookies. A failure typically keeps
-    // you on the login page (no SSO cookie) or returns 401/403.
-    const hasCsrf = !!this.jar.get("CSRF-TOKEN");
-    const hasSso =
-      !!this.jar.get("SolarEdge_SSO-1.4") ||
-      !!this.jar.get("SPRING_SECURITY_REMEMBER_ME_COOKIE");
-
-    if (res.status >= 400 || !hasCsrf || !hasSso) {
-      const text = await safeText(res);
-      throw new SolarEdgeAuthError(
-        `Login failed (status ${res.status}). ` +
-          `CSRF cookie present: ${hasCsrf}, SSO cookie present: ${hasSso}. ` +
-          `The portal may require CAPTCHA/2FA, or credentials are wrong.`,
-        { status: res.status, body: text }
-      );
+    const tokens = await this.#authorize();
+    let response = await send(tokens);
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel();
+      response = await send(await this.#authorize(tokens));
     }
-
-    this.loggedIn = true;
-    return { status: res.status, cookies: [...this.jar.cookies.keys()] };
+    // Never follow redirects with credentials or treat a login page as success.
+    if (response.status === 401 || response.status === 403 ||
+        (response.status >= 300 && response.status < 400) ||
+        response.headers.get("content-type")?.includes("text/html")) {
+      throw new SolarEdgeAuthError("SolarEdge rejected the device request.", response);
+    }
+    return response;
   }
 
   /**
@@ -193,7 +94,6 @@ export class SolarEdgeClient {
    * typically only meaningful in MANUAL mode.
    */
   async setDeviceActivationState(siteId, deviceId, { mode, level = null, duration = null }) {
-    this.#assertLoggedIn();
     if (!siteId) throw new Error("siteId is required");
     if (!deviceId) throw new Error("deviceId is required");
     if (!mode) throw new Error("mode is required");
@@ -219,7 +119,14 @@ export class SolarEdgeClient {
       );
     }
 
-    return parseMaybeJson(text, res.status);
+    const result = parseMaybeJson(text, res.status);
+    if (result.data?.httpStatus >= 400 || result.data?.errorMessages?.length ||
+        result.data?.status === "ERROR" || result.data?.success === false) {
+      throw new SolarEdgeApiError("SolarEdge rejected the device command.", {
+        status: result.data.httpStatus || res.status,
+      });
+    }
+    return result;
   }
 
   /**
@@ -231,7 +138,6 @@ export class SolarEdgeClient {
    * (Note the plural `sites/` — `.../v1.0/{siteId}/devices` returns 404.)
    */
   async listSiteDevices(siteId) {
-    this.#assertLoggedIn();
     if (!siteId) throw new Error("siteId is required");
 
     const path = `/services/m/api/homeautomation/v1.0/sites/${encodeURIComponent(
@@ -294,11 +200,11 @@ export class SolarEdgeClient {
       );
     }
 
-    const level = Number(dev.status?.level ?? 0);
+    const level = dev.status?.level == null ? null : Number(dev.status.level);
     const ratedPowerW = dev.config?.ratedPower ?? null;
     const measuredPowerW = dev.status?.activePowerMeter ?? null;
     const estimatedPowerW =
-      typeof ratedPowerW === "number" ? Math.round((ratedPowerW * level) / 100) : null;
+      typeof ratedPowerW === "number" && Number.isFinite(level) ? Math.round((ratedPowerW * level) / 100) : null;
 
     return {
       status: 200,
@@ -322,14 +228,6 @@ export class SolarEdgeClient {
         raw: dev,
       },
     };
-  }
-
-  #assertLoggedIn() {
-    if (!this.loggedIn) {
-      throw new SolarEdgeAuthError(
-        "Not logged in. Call client.login(username, password) first."
-      );
-    }
   }
 }
 

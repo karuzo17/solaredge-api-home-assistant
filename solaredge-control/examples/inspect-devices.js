@@ -15,22 +15,9 @@ const {
 const client = new SolarEdgeClient();
 await client.login(SOLAREDGE_USERNAME, SOLAREDGE_PASSWORD);
 
-const cookieHeader = [...client.jar.cookies.entries()]
-  .map(([k, v]) => `${k}=${v}`)
-  .join("; ");
-const csrf = client.jar.get("CSRF-TOKEN");
+const { data, status } = await client.listSiteDevices(siteId);
 
-const url = `https://monitoring.solaredge.com/services/m/api/homeautomation/v1.0/sites/${siteId}/devices`;
-const res = await fetch(url, {
-  headers: {
-    Cookie: cookieHeader,
-    "X-CSRF-TOKEN": csrf,
-    Accept: "application/json",
-  },
-});
-const data = await res.json();
-
-console.log(`HTTP ${res.status}`);
+console.log(`HTTP ${status}`);
 console.log("Top-level keys:", Object.keys(data));
 console.log(`devices: ${data.devices?.length ?? "n/a"}\n`);
 

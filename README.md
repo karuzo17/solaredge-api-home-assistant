@@ -12,7 +12,7 @@ device-level controls the SolarEdge web UI exposes but the public API does not.
 
 | Add-on | Status | What it does |
 | --- | --- | --- |
-| **[SolarEdge Device Control](./solaredge-control)** | 0.2.0 | Exposes a tiny authenticated HTTP API (`/off`, `/on`, `/auto`, `/schedule`, `/status`, `/activation-state`) that drives the `activationState` endpoint and provides device state snapshots, so you can wire SolarEdge devices into HA automations via `rest_command` and `rest` sensors. |
+| **[SolarEdge Device Control](./solaredge-control)** | 0.3.0 | Exposes a tiny authenticated HTTP API (`/off`, `/on`, `/auto`, `/schedule`, `/status`, `/activation-state`) that drives the `activationState` endpoint and provides device state snapshots, so you can wire SolarEdge devices into HA automations via `rest_command` and `rest` sensors. |
 
 ## Install into Home Assistant (3 minutes)
 
@@ -206,13 +206,10 @@ restarting the add-on repeatedly.
 
 The add-on packages a small Node.js HTTP server that, on demand:
 
-1. Logs in to `monitoring.solaredge.com` as if it were a browser
-   (`POST /solaredge-apigw/api/login` with `j_username` / `j_password`)
-2. Collects the session cookies — especially `CSRF-TOKEN`, which it echoes
-   back on every subsequent request as an `X-CSRF-TOKEN` header
-3. Reuses that session across calls and re-logs-in automatically if it
-   expires
-4. Forwards `{mode, level, duration}` to the `activationState` PUT endpoint
+1. Signs in at `login.solaredge.com` using the configured portal account.
+2. Exchanges an authorization code with PKCE and keeps the tokens in memory.
+3. Refreshes the access token on demand and signs in again if the refresh grant expires.
+4. Reads device status or sends the requested mode to the portal using bearer authentication.
 
 See [`solaredge-control/src/solaredge.js`](./solaredge-control/src/solaredge.js)
 for the full client and [`solaredge-control/README.md`](./solaredge-control/README.md)

@@ -2,7 +2,7 @@
 # See https://developers.home-assistant.io/docs/add-ons/configuration
 ---
 name: "SolarEdge Device Control"
-version: "0.2.0"
+version: "0.3.0"
 slug: "solaredge_control"
 description: "Unofficial SolarEdge monitoring-portal device control (activationState) via a small HTTP API."
 url: "https://github.com/karuzo17/solaredge-api-home-assistant"

@@ -65,50 +65,19 @@ if (!API_TOKEN) {
 // ---------------------------------------------------------------------------
 // Session with auto-relogin
 
-let client = null;
-let loginPromise = null;
+const client = new SolarEdgeClient();
+let ready;
 
-async function getClient() {
-  if (client && client.loggedIn) return client;
-  if (loginPromise) return loginPromise;
-
-  loginPromise = (async () => {
-    const c = new SolarEdgeClient();
-    await c.login(SOLAREDGE_USERNAME, SOLAREDGE_PASSWORD);
-    client = c;
-    loginPromise = null;
-    console.log(`[auth] login OK at ${new Date().toISOString()}`);
-    return c;
-  })();
-
-  try {
-    return await loginPromise;
-  } catch (err) {
-    loginPromise = null;
-    throw err;
-  }
+async function withClient(fn) {
+  // Share the first login. The client handles all subsequent token renewals.
+  ready ??= client.login(SOLAREDGE_USERNAME, SOLAREDGE_PASSWORD).catch(error => {
+    ready = undefined;
+    throw error;
+  });
+  await ready;
+  return fn(client);
 }
 
-function invalidateSession() {
-  client = null;
-}
-
-// Run a client method, and if it fails with 401/403 re-login once and retry.
-async function withAutoRelogin(fn) {
-  try {
-    return await fn(await getClient());
-  } catch (err) {
-    const status = err?.status;
-    if (status === 401 || status === 403 || err instanceof SolarEdgeAuthError) {
-      console.warn("[auth] session rejected, re-logging in and retrying once");
-      invalidateSession();
-      return fn(await getClient());
-    }
-    throw err;
-  }
-}
-
-// ---------------------------------------------------------------------------
 // HTTP plumbing
 
 function sendJson(res, status, body) {
@@ -169,7 +138,7 @@ async function handleSetState(req, payload) {
   const siteId = body.siteId || SOLAREDGE_SITE_ID;
   const deviceId = body.deviceId || SOLAREDGE_DEVICE_ID;
 
-  const result = await withAutoRelogin((c) =>
+  const result = await withClient((c) =>
     c.setDeviceActivationState(siteId, deviceId, {
       mode: body.mode,
       level: body.level ?? null,
@@ -184,14 +153,14 @@ const routes = [
   {
     method: "GET",
     path: "/health",
-    handler: async () => ({ status: "ok", loggedIn: !!client?.loggedIn }),
+    handler: async () => ({ status: "ok", loggedIn: client.loggedIn }),
   },
   {
     method: "GET",
     path: "/status",
     handler: async (req) => {
       checkAuth(req);
-      const result = await withAutoRelogin((c) =>
+      const result = await withClient((c) =>
         c.getDeviceStatus(SOLAREDGE_SITE_ID, SOLAREDGE_DEVICE_ID)
       );
       return { fetchedAt: new Date().toISOString(), ...result };
@@ -202,7 +171,7 @@ const routes = [
     path: "/devices",
     handler: async (req) => {
       checkAuth(req);
-      const result = await withAutoRelogin((c) =>
+      const result = await withClient((c) =>
         c.listSiteDevices(SOLAREDGE_SITE_ID)
       );
       return { fetchedAt: new Date().toISOString(), ...result };
@@ -285,7 +254,7 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
-    console.error("[500]", err);
+    console.error("[500]", err.name);
     sendJson(res, 500, { error: "Internal server error", detail: String(err?.message || err) });
   }
 });
